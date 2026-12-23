@@ -40,7 +40,7 @@ class Store:
 
 class ChromeHearts(Store):
     id, name, base = "chromehearts", "Chrome Hearts", site.BASE
-    default_interval = 60
+    default_interval = 30
 
     def products(self, client):
         return site.fetch_category(client, "root")

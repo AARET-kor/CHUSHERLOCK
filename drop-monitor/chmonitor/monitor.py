@@ -33,7 +33,7 @@ DEFAULTS: dict = {
         "cpfm": {"enabled": True, "alerts": False},        # watched, dashboard only
         "denimtears": {"enabled": True, "alerts": False},  # watched, dashboard only
     },
-    "interval_seconds": None,        # None = the store's default (Chrome Hearts 60, SKYLRK/CPFM 45, Denim Tears 75)
+    "interval_seconds": None,        # None = the store's default (Chrome Hearts 30, SKYLRK/CPFM 45, Denim Tears 75)
     "keywords": [],                  # empty = every product
     "preferred_sizes": [],           # e.g. ["L", "M"]
     "categories": [],                # Chrome Hearts: empty = read from sitemap
@@ -56,6 +56,7 @@ DEFAULTS: dict = {
 MIN_INTERVAL = 20
 MAX_STOCK_CHECKS_PER_CYCLE = 25
 MAX_EVENTS = 300
+MISSES_TO_DELIST = 3  # reads in a row without a Chrome Hearts product before it counts as gone
 SCHEMA = 2  # 2: Shopify products are one entry per colour
 
 
@@ -180,13 +181,11 @@ class Monitor:
         if self.rebaseline:
             self.state.products = {}
         self.hidden = None
-        if self.cfg.get("hidden_links", True):
-            if self.store.stock_in_listing:  # Shopify stores
-                from .hidden import HiddenLinks
-                self.hidden = HiddenLinks(self.store, self.state.hidden, guesses=self.store.id == "skylrk")
-            elif self.store.id == "chromehearts":
-                from .ch_hidden import ChromeHeartsHidden
-                self.hidden = ChromeHeartsHidden(self.store, self.state.hidden, lambda: self.state.products)
+        if self.store.stock_in_listing and self.cfg.get("hidden_links", True):  # Shopify stores only
+            from .hidden import HiddenLinks
+            self.hidden = HiddenLinks(self.store, self.state.hidden, guesses=self.store.id == "skylrk")
+        elif not self.store.stock_in_listing:
+            self.state.hidden = {}  # left by the version that looked for Chrome Hearts links
         self._cats: list[str] = []
         self._cycle = 0
         self.lock = threading.RLock()
@@ -232,7 +231,7 @@ class Monitor:
     def scan_hidden(self) -> dict[str, Product]:
         """Adds products open only by link, and marks what is neither listed nor open as gone."""
         found: dict[str, Product] = {}
-        per = int(self.cfg.get("hidden_per_check", 14)) if self.store.stock_in_listing else 8
+        per = int(self.cfg.get("hidden_per_check", 14))
         for p in self.hidden.scan(self.client, list(self._listing.values()), per):
             if p.pid not in self._listing:
                 found[p.pid] = p
@@ -243,8 +242,11 @@ class Monitor:
         products: dict[str, Product] = {}
         for pid, p in old.items():  # never forget a product; mark it delisted instead
             q = Product.from_dict(p.to_dict())
-            if final:
-                q.listed = pid in current or pid in (keep or set())
+            if final and pid not in current and pid not in (keep or set()):
+                # Chrome Hearts' grid pages shuffle, so a piece can slip out of one read and be back in the next
+                q.misses += 1
+                if self.store.stock_in_listing or q.misses >= MISSES_TO_DELIST:
+                    q.listed = False
             products[pid] = q
         for pid, p in current.items():
             prev = old.get(pid)
@@ -284,6 +286,8 @@ class Monitor:
     def scan_categories(self) -> dict[str, int]:
         prev = self.state.categories
         if self.store.id == "chromehearts":
+            if prev and self._cycle % 4:  # the grid shows every product; the category pages are a slower backup
+                return dict(prev)
             counts: dict[str, int] = {}
             for cg in self.categories():
                 try:

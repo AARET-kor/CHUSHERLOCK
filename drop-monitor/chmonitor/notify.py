@@ -27,6 +27,8 @@ from .stores import get as get_store
 
 log = logging.getLogger("chmonitor")
 
+LATER_WAITS = (60, 180, 600, 1800)  # seconds between late tries while Telegram is down
+
 KIND = {
     "new_product": "신상품", "relisted": "재입고 (다시 올라옴)", "restock": "재입고",
     "category_open": "오픈", "price_change": "가격 변경", "test": "테스트 알림", "error": "모니터 오류",
@@ -103,12 +105,28 @@ class Notifier:
             except Exception as e:  # one broken channel must not stop the others
                 log.warning("알림 실패 (%s): %s", name, e)
                 self._note(name, False, str(e))
+                if isinstance(e, telegram.TemporaryTelegramError):
+                    threading.Thread(target=self._send_later, args=(msg, link), daemon=True).start()
         if ev.info.get("priority") and int(ev.info.get("repeat", 0)) > 0:
             threading.Thread(target=self._remind, args=(ev, msg, link), daemon=True).start()
         if self.cfg.get("auto_open_browser") and link and ev.kind in self.cfg.get(
             "auto_open_on", ["new_product", "restock", "category_open"]
         ):
             webbrowser.open(link, new=2)
+
+    def _send_later(self, msg: Message, link: str) -> None:
+        """Telegram was down past the quick retries: deliver late rather than never."""
+        for wait in LATER_WAITS:
+            time.sleep(wait)
+            try:
+                self._telegram(msg, link)
+                self._note("telegram", True)
+                return
+            except telegram.TemporaryTelegramError as e:
+                self._note("telegram", False, str(e))
+            except Exception as e:
+                self._note("telegram", False, str(e))
+                return
 
     def _remind(self, ev: Event, msg: Message, link: str) -> None:
         """Repeat a priority alert so it can't be slept through."""

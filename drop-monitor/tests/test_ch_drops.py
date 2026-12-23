@@ -11,7 +11,7 @@ from chmonitor import site, telegram
 from chmonitor.monitor import Monitor, load_config
 from chmonitor.notify import Notifier
 from chmonitor.site import FetchError
-from tests.test_ch_hidden import FakeCH, tile, variation
+from tests.ch_fakes import FakeCH, tile, variation
 
 
 class Recorder(Notifier):
@@ -53,29 +53,33 @@ class ChromeHeartsDropTests(unittest.TestCase):
         self.assertEqual([e.kind for e in self.n.sent], ["new_product", "restock"])
         self.assertTrue(self.n.sent[1].info["priority"])
 
-    def test_alert_goes_out_before_the_hidden_link_pass(self):
-        order = []
-        real = self.mon.hidden.scan
-        self.mon.hidden.scan = lambda *a, **k: (order.append("hidden"), real(*a, **k))[1]
-        self.n.send = lambda ev: order.append(ev.product.name)
-        self.shop.grid += tile("444444BLUXXX004", "BLUE GLITTER HOODIE", "hoodie")
-        self.mon.run_once()
-        self.assertEqual(order, ["BLUE GLITTER HOODIE", "hidden"])
-
-    def test_product_leaving_the_grid_but_open_by_link_is_quiet(self):
-        pid = "444444BLUXXX004"
-        self.shop.variations[pid] = variation(pid, "BLUE GLITTER HOODIE", sizes={"MED": ("M", True)})
-        self.shop.variations[pid]["product"]["price"]["sales"]["decimalPrice"] = "255.00"  # as on the tile
-        grid = self.shop.grid
-        self.shop.grid = grid + tile(pid, "BLUE GLITTER HOODIE", "hoodie")
+    def test_slipping_out_of_one_read_is_quiet_but_leaving_is_noticed(self):
+        pid, grid = "444444BLUXXX004", self.shop.grid
+        self.shop.grid = full = grid + tile(pid, "BLUE GLITTER HOODIE", "hoodie")
         self.mon.run_once()
         self.shop.grid = grid
-        self.mon.run_once()  # off the grid, found by link
         self.mon.run_once()
-        self.assertEqual(len(self.n.sent), 1)
-        self.shop.variations.clear()
         self.mon.run_once()
+        self.shop.grid = full
+        self.mon.run_once()
+        self.assertEqual([e.kind for e in self.n.sent], ["new_product"])
+        self.shop.grid = grid
+        for _ in range(3):
+            self.mon.run_once()
         self.assertFalse(self.mon.state.products[pid].listed)
+        self.shop.grid = full
+        self.mon.run_once()
+        self.assertEqual([e.kind for e in self.n.sent], ["new_product", "relisted"])
+
+    def test_no_hidden_links_and_old_ones_leave_quietly(self):
+        self.assertIsNone(self.mon.hidden)
+        old = self.mon.state.products["176354XXXXXX349"]
+        self.mon.state.products["175364XXXXXX445"] = site.Product.from_dict(
+            {**old.to_dict(), "pid": "175364XXXXXX445", "name": "CH CROSS", "category": "Silichrome", "hidden": True})
+        for _ in range(3):
+            self.mon.run_once()
+        self.assertFalse(self.mon.state.products["175364XXXXXX445"].listed)
+        self.assertEqual(self.n.sent, [])
 
     def test_one_server_error_does_not_cost_the_check(self):
         real, fails = self.shop.get, [1]
@@ -117,3 +121,24 @@ class TelegramRetryTests(unittest.TestCase):
             with self.assertRaises(telegram.TelegramError):
                 telegram.call("t", "sendMessage")
             self.assertEqual(m.call_count, 1)
+
+    def test_long_outage_delivers_late(self):
+        import time
+
+        from chmonitor import notify
+        from chmonitor.monitor import sample_event
+        cfg = load_config(None)
+        cfg["telegram"].update(enabled=True, bot_token="t", chat_id="1")
+        cfg.update(desktop=False, sound=False, auto_open_browser=False)
+        n, tries = Notifier(cfg), []
+
+        def send(m, link):
+            tries.append(m.title)
+            if len(tries) < 3:
+                raise telegram.TemporaryTelegramError("sendMessage: 502 Bad Gateway")
+        n._telegram = send
+        with mock.patch.object(notify, "LATER_WAITS", (0.01, 0.01, 0.01)):
+            n.send(sample_event("chromehearts"))
+            time.sleep(0.3)
+        self.assertEqual(len(tries), 3)
+        self.assertTrue(n.health["telegram"]["ok"])
