@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import random
 import re
 import time
@@ -17,6 +18,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field, asdict
+
+log = logging.getLogger("chmonitor")
 
 BASE = "https://www.chromehearts.com"
 STORE = f"{BASE}/on/demandware.store/Sites-ChromeHearts-Site/en_US"
@@ -186,7 +189,8 @@ def fetch_category(client: Client, cgid: str, max_pages: int = 20) -> list[Produ
     seen: dict[str, Product] = {}
     for page in range(max_pages):
         q = urllib.parse.urlencode({"cgid": cgid, "start": page * PAGE_SIZE, "sz": PAGE_SIZE})
-        items = parse_grid(client.get(f"{STORE}/Search-UpdateGrid?{q}"))
+        url = f"{STORE}/Search-UpdateGrid?{q}"
+        items = parse_grid(get_retry(client, url) if cgid == "root" else client.get(url))
         new = [p for p in items if p.pid not in seen]
         for p in new:
             seen[p.pid] = p
@@ -202,9 +206,25 @@ def fetch_categories(client: Client) -> list[str]:
         return []
 
 
+RETRY_WAITS = (2, 5)  # seconds before each retry
+
+
+def get_retry(client: Client, url: str) -> str:
+    """client.get, tried again after a timeout or a server error: drops are when the store wobbles."""
+    for wait in RETRY_WAITS:
+        try:
+            return client.get(url)
+        except FetchError as e:
+            if e.status is not None and e.status < 500:
+                raise
+            log.info("재시도 (%s초 후): %s", wait, e)
+            time.sleep(wait)
+    return client.get(url)
+
+
 def fetch_stock(client: Client, pid: str) -> tuple[bool | None, dict[str, bool], dict[str, str]]:
     q = urllib.parse.urlencode({"pid": pid})
-    return parse_variation(json.loads(client.get(f"{STORE}/Product-Variation?{q}") or "{}"))
+    return parse_variation(json.loads(get_retry(client, f"{STORE}/Product-Variation?{q}") or "{}"))
 
 
 def buy_url(product: Product, size: str | None = None) -> str:

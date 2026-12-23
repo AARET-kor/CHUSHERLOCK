@@ -35,7 +35,7 @@ _ACCESSORY = [
     "footwear", "shoe", "sneaker", "boot", "slipper", "sandal", "slide", "clog", "loafer", "matterdaddies",
     "hat", "cap", "beanie", "trucker", "bucket", "visor", "eyewear", "sunglass", "glasses", "optical", "goggle",
     "scarf", "bandana", "glove", "bag", "tote", "backpack", "wallet", "belt", "keychain", "key ring", "lighter",
-    "case", "phone", "ring", "necklace", "bracelet", "pendant", "earring", "chain", "dog tag", "jewel", "accessor",
+    "case", "phone", "ring", "necklace", "bracelet", "pendant", "earring", "chain", "dog tag", "jewel", "accessor", "silichrome",
     "durag", "du rag", "wave cap", "boutonniere", "pin", "brooch", "money clip", "key fob", "fob", "patch",
 ]
 # bottoms and outerwear: checked before tops, so a "shirt jacket" or "jersey pant" is not a top
@@ -58,7 +58,7 @@ KO = {
     "hat": "모자", "hats": "모자", "scarf": "스카프", "slippers": "슬리퍼", "shop": "전체", "outerwear": "아우터",
     "jackets": "자켓", "accessories": "액세서리", "t shirts": "티셔츠", "tees": "티셔츠", "tee": "티셔츠",
     "ls tee": "롱슬리브", "ls shirt": "셔츠", "crewneck": "맨투맨", "sweatshirt": "맨투맨", "sweater": "니트",
-    "clothing": "의류", "ss tee": "반팔 티셔츠", "thermal": "써멀", "polo": "폴로", "rugby": "럭비 셔츠",
+    "silichrome": "실리크롬", "clothing": "의류", "ss tee": "반팔 티셔츠", "thermal": "써멀", "polo": "폴로", "rugby": "럭비 셔츠",
     "quarter zip": "쿼터집", "half zip": "하프집",
 }
 

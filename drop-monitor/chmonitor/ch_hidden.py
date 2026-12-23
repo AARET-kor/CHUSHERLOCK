@@ -183,7 +183,9 @@ class ChromeHeartsHidden:
 
     def candidates(self, listed_ids: set[str]) -> tuple[list[str], list[str]]:
         """(every check, rotation)"""
-        every = [p for p in self.state["user"] + self.state["found"] if p not in listed_ids]
+        # just left the grid: see at once whether its link still works, or it would bounce gone -> back
+        left = [pid for pid, p in (self.old_products() or {}).items() if p.listed and pid not in listed_ids]
+        every = [p for p in left + self.state["user"] + self.state["found"] if p not in listed_ids]
         gone = [pid for pid, p in (self.old_products() or {}).items() if not p.listed and not p.hidden]
         rotation = [pid for pid in gone + [a["pid"] for a in self.state["archive"]]
                     if pid not in listed_ids and pid not in every]

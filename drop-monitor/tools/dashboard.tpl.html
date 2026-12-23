@@ -334,7 +334,7 @@ main{max-width:1760px;margin:0 auto;padding:24px}
 </main>
 
 <script>
-const VERSION = 14;
+const VERSION = 15;
 const $ = id => document.getElementById(id);
 const KIND = {new_product:"신상품", relisted:"재입고", restock:"재입고", category_open:"오픈", price_change:"가격", error:"오류", test:"테스트"};
 const TABS = [["main","메인"],["accessory","신발·액세서리"],["other","기타"],["all","전체"]];
@@ -447,15 +447,14 @@ function render() {
     : [...pr, "알림: " + S.config.alert_groups.map(g => S.group_labels[g] || g).join(", ")].join(" · ");
 
   // feed
-  const groupOf = e => (products.find(p => p.pid === e.pid) || {}).group || (e.category ? cg[e.category] : "");
   const evs = S.events.slice().reverse();
   $("feedCount").textContent = evs.length ? evs.length + "건" : "";
-  $("feed").replaceChildren(...(evs.length ? evs.map(e => el("li", {class: "ev" + (e.priority ? " prio" : "") + (["accessory", "other"].includes(groupOf(e)) ? " dim" : "")},
+  $("feed").replaceChildren(...(evs.length ? evs.map(e => el("li", {class: "ev" + (e.priority ? " prio" : "") + (e.muted ? " dim" : "")},
     e.image ? el("div", {class: "thumb", style: imgStyle(e.image)}) : el("div", {class: "thumb none"}, e.kind === "error" ? "!" : X()),
     el("div", {},
       el("div", {class: "t"}, e.title.replace(/^[^:]+:\s*/, "")),
       e.detail ? el("div", {class: "d"}, e.detail.replace(/\$\$/g, "$")) : null,
-      el("div", {class: "m"}, el("span", {class: "tag " + e.kind}, KIND[e.kind] || e.kind), el("span", {title: e.time}, ago(e.time)),
+      el("div", {class: "m"}, el("span", {class: "tag " + e.kind}, KIND[e.kind] || e.kind), el("span", {title: e.time}, ago(e.time)), e.muted ? el("span", {title: "알림 대상 그룹이 아니라 텔레그램은 보내지 않음"}, "🔕") : null,
         e.link ? el("a", {class: "buy", href: e.link, target: "_blank", rel: "noopener"}, e.kind === "category_open" ? "열기 →" : "구매 →") : null)
     ))) : [el("li", {class: "empty"}, S.status.cycles > 0 ? "아직 변화가 없습니다. 드롭이 뜨면 여기에 쌓입니다." : "첫 확인이 끝나면 지금 상태를 기준으로 감시를 시작합니다.")]));
 

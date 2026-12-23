@@ -18,8 +18,26 @@ class TelegramError(Exception):
     pass
 
 
+RETRY_WAITS = (2, 5, 15)  # seconds before each retry
+
+
+class TemporaryTelegramError(TelegramError):
+    """Telegram was unreachable, overloaded or asked us to wait: worth another try."""
+    wait: float = 0
+
+
 def call(token: str, method: str, payload: dict | None = None, timeout: float = 20) -> dict:
-    """POST to the Bot API. Raises TelegramError with Telegram's own description."""
+    """POST to the Bot API, retrying temporary failures so an alert isn't lost to one 502."""
+    for wait in RETRY_WAITS:
+        try:
+            return _call(token, method, payload, timeout)
+        except TemporaryTelegramError as e:
+            time.sleep(min(60, max(wait, e.wait)))
+    return _call(token, method, payload, timeout)
+
+
+def _call(token: str, method: str, payload: dict | None = None, timeout: float = 20) -> dict:
+    """One POST. Raises TelegramError with Telegram's own description."""
     data = json.dumps(payload or {}).encode("utf-8")
     req = urllib.request.Request(f"{API}/bot{token}/{method}", data=data,
                                  headers={"Content-Type": "application/json"}, method="POST")
@@ -27,15 +45,21 @@ def call(token: str, method: str, payload: dict | None = None, timeout: float = 
         with urllib.request.urlopen(req, timeout=timeout) as r:
             body = json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
+        info: dict = {}
         try:
-            desc = json.loads(e.read().decode("utf-8")).get("description", e.reason)
+            info = json.loads(e.read().decode("utf-8"))
         except ValueError:
-            desc = e.reason
-        raise TelegramError(f"{method}: {e.code} {desc}") from None
+            pass
+        msg = f"{method}: {e.code} {info.get('description', e.reason)}"
+        if e.code == 429 or e.code >= 500:
+            err = TemporaryTelegramError(msg)
+            err.wait = float((info.get("parameters") or {}).get("retry_after", 0))
+            raise err from None
+        raise TelegramError(msg) from None
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         # never echo the URL: it contains the bot token
         from .site import ssl_hint
-        raise TelegramError(f"{method}: 연결 실패 ({getattr(e, 'reason', e)}){ssl_hint(e)}") from None
+        raise TemporaryTelegramError(f"{method}: 연결 실패 ({getattr(e, 'reason', e)}){ssl_hint(e)}") from None
     if not body.get("ok"):
         raise TelegramError(f"{method}: {body.get('description', 'unknown error')}")
     return body["result"]

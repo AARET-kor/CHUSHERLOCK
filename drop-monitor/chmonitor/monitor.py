@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import fx, priority
 from .detect import Event, diff_categories, diff_products, matches
-from .groups import HOODIE, classify, expand
+from .groups import HOODIE, OTHER, classify, expand
 from .notify import Notifier
 from .site import Client, FetchError, Product
 from .stores import STORES, Store
@@ -26,7 +26,9 @@ log = logging.getLogger("chmonitor")
 
 DEFAULTS: dict = {
     "stores": {                      # per-store switches and overrides of any key below
-        "chromehearts": {"enabled": True},
+        # Chrome Hearts puts up a handful of things a month, so any drop is worth an alert:
+        # everything but glassware, scents, underwear and socks
+        "chromehearts": {"enabled": True, "alert_groups": ["hoodie", "top", "apparel", "accessory"]},
         "skylrk": {"enabled": True},
         "cpfm": {"enabled": True, "alerts": False},        # watched, dashboard only
         "denimtears": {"enabled": True, "alerts": False},  # watched, dashboard only
@@ -217,19 +219,32 @@ class Monitor:
         return [c for c in self._cats if c != "root"]
 
     # phase 1: the whole catalogue
-    def scan_products(self) -> dict[str, Product]:
+    def scan_listing(self) -> dict[str, Product]:
+        """Products the store shows. Ones missing from it keep their last entry: they may still be
+        open by link, which scan_hidden settles."""
         old = self.state.products
         current = {p.pid: p for p in self.store.products(self.client)}  # FetchError propagates
         if not current and any(p.listed and not p.hidden for p in old.values()):
             raise FetchError(self.store.base, None, "상품 목록이 비어 있음 (점검 중이거나 차단됨)")
-        if self.hidden:
-            per = int(self.cfg.get("hidden_per_check", 14)) if self.store.stock_in_listing else 8
-            for p in self.hidden.scan(self.client, list(current.values()), per):
-                current.setdefault(p.pid, p)
+        self._listing = current
+        return self._merge(old, current, final=not self.hidden)
+
+    def scan_hidden(self) -> dict[str, Product]:
+        """Adds products open only by link, and marks what is neither listed nor open as gone."""
+        found: dict[str, Product] = {}
+        per = int(self.cfg.get("hidden_per_check", 14)) if self.store.stock_in_listing else 8
+        for p in self.hidden.scan(self.client, list(self._listing.values()), per):
+            if p.pid not in self._listing:
+                found[p.pid] = p
+        return self._merge(self.state.products, found, final=True, keep=set(self._listing))
+
+    def _merge(self, old: dict[str, Product], current: dict[str, Product], final: bool,
+               keep: set[str] | None = None) -> dict[str, Product]:
         products: dict[str, Product] = {}
         for pid, p in old.items():  # never forget a product; mark it delisted instead
             q = Product.from_dict(p.to_dict())
-            q.listed = pid in current
+            if final:
+                q.listed = pid in current or pid in (keep or set())
             products[pid] = q
         for pid, p in current.items():
             prev = old.get(pid)
@@ -240,7 +255,7 @@ class Monitor:
             p.first_seen = p.first_seen or now_iso()
             products[pid] = p
         if not self.store.stock_in_listing:
-            self._check_stock(products, old)
+            self._check_stock({pid: products[pid] for pid in current}, old)
         return products
 
     def _check_stock(self, products: dict[str, Product], old: dict[str, Product]) -> None:
@@ -252,7 +267,9 @@ class Monitor:
             if not p.listed or mode == "off":
                 continue
             is_new = not baseline and (pid not in old or not old[pid].listed)
-            focus = classify(p.name, p.category) == HOODIE or (bool(kws) and matches(p, kws))
+            group = classify(p.name, p.category)  # Chrome Hearts has few pieces: watch all but the "other" ones
+            focus = (group != OTHER if self.store.id == "chromehearts" else group == HOODIE) or (
+                bool(kws) and matches(p, kws))
             watched = mode == "all" or (mode in ("focus", "watchlist") and focus)
             if is_new or watched:
                 todo.append(p)
@@ -294,6 +311,16 @@ class Monitor:
         r = self.cfg.get("priority")
         return priority.DEFAULT_RULES if r is None else r
 
+    def _handle(self, events: list[Event]) -> list[Event]:
+        """Alert for the wanted events; keep the other arrivals in the history so nothing vanishes unseen."""
+        wanted = [e for e in events if self.wanted(e)]
+        self._emit(wanted)
+        for ev in events:
+            if ev not in wanted and ev.kind in ("new_product", "relisted", "category_open"):
+                ev.store = ev.store or self.store.id
+                self.record(ev, muted=True)
+        return wanted
+
     def _emit(self, events: list[Event]) -> None:
         for ev in events:
             ev.store = ev.store or self.store.id
@@ -309,7 +336,7 @@ class Monitor:
         """False: the store is watched and shown on the dashboard, but sends nothing."""
         return bool(self.cfg.get("alerts", True))
 
-    def record(self, ev: Event, link: str = "") -> None:
+    def record(self, ev: Event, link: str = "", muted: bool = False) -> None:
         with self.lock:
             self.state.events.append({
                 "time": now_iso(), "kind": ev.kind, "title": ev.title, "detail": ev.detail,
@@ -318,6 +345,7 @@ class Monitor:
                 "pid": ev.product.pid if ev.product else "",
                 "category": ev.category,
                 "priority": bool(ev.info.get("priority")),
+                "muted": muted,  # seen, but outside alert_groups: no alert was sent
             })
             del self.state.events[:-MAX_EVENTS]
 
@@ -327,21 +355,19 @@ class Monitor:
         first = not self.state.initialized or self.rebaseline
         events: list[Event] = []
 
-        products = self.scan_products()
-        if not first:
-            evs = [e for e in diff_products(self.state.products, products, self.cfg.get("keywords")) if self.wanted(e)]
-            self._emit(evs)  # alert before the slower category pass
-            events += evs
-        with self.lock:
-            self.state.products = products
-            self.state.save()
+        # what the store shows first, alerted at once; the slower link and category passes come after
+        for scan in (self.scan_listing, self.scan_hidden) if self.hidden else (self.scan_listing,):
+            products = scan()
+            if not first:
+                events += self._handle(diff_products(self.state.products, products, self.cfg.get("keywords")))
+            with self.lock:
+                self.state.products = products
+                self.state.save()
 
         counts = self.scan_categories()
         if not first:
-            evs = [e for e in diff_categories(self.state.categories, counts, self.store.id, self.store.category_word)
-                   if self.wanted(e)]
-            self._emit(evs)
-            events += evs
+            events += self._handle(diff_categories(self.state.categories, counts, self.store.id,
+                                                   self.store.category_word))
         else:
             listed = sum(1 for p in products.values() if p.listed)
             log.info("[%s] 첫 실행: 상품 %d개, %s %d개를 기준으로 저장 (알림 없음)",
@@ -381,7 +407,10 @@ class Monitor:
                 delay = base * random.uniform(0.8, 1.2)
             except FetchError as e:
                 fails = self.status["fails"]
-                delay = min(600, base * 2 ** (fails - 1))
+                if e.status in (403, 429):  # told to stay away: back off
+                    delay = min(600, base * 2 ** (fails - 1))
+                else:  # an outage is often the drop itself: keep trying
+                    delay = min(base, 30)
                 log.error("[%s] 접속 실패 (%d회 연속): %s — %.0f초 후 재시도", self.store.name, fails, e, delay)
                 if fails == 3:
                     ev = Event("error", "모니터 접속 실패", store=self.store.id,
